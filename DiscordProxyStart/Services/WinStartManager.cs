@@ -30,7 +30,7 @@ namespace DiscordProxyStart.Servers
 
             if (string.IsNullOrEmpty(setupPath))
             {
-                ShowError("Error", "没有找到Discord安装目录#1");
+                ShowError(LocalizationManager.Instance.GetString("Error"), LocalizationManager.Instance.GetString("DiscordNotFound1"));
                 return;
             }
 
@@ -45,7 +45,7 @@ namespace DiscordProxyStart.Servers
                 }
                 else
                 {
-                    ShowError("Error", "没有找到Discord安装目录#2");
+                    ShowError(LocalizationManager.Instance.GetString("Error"), LocalizationManager.Instance.GetString("DiscordNotFound2"));
                     return;
                 }
                 
@@ -88,6 +88,7 @@ namespace DiscordProxyStart.Servers
                     process.StartInfo.FileName = exePath;
                     process.StartInfo.Arguments = cmd;
                     process.StartInfo.WorkingDirectory = appPathFirst;
+                    ApplyProxyEnvironment(process.StartInfo, proxy);
                     process.Start();
 
                     //TODO 等待升级窗口出现并销毁
@@ -111,7 +112,7 @@ namespace DiscordProxyStart.Servers
 
             if (!File.Exists(updatePath))
             {
-                ShowError("Error", "没有找到入口程序Update.exe");
+                ShowError(LocalizationManager.Instance.GetString("Error"), LocalizationManager.Instance.GetString("UpdateExeNotFound"));
                 return;
             }
 
@@ -138,6 +139,7 @@ namespace DiscordProxyStart.Servers
                     else
                         process.StartInfo.Arguments = $"--processStart {GetPathDiscordName(appPath)} --a=--proxy-server={proxy}";
                     process.StartInfo.WorkingDirectory = appPath;
+                    ApplyProxyEnvironment(process.StartInfo, proxy);
                     process.Start();
 
                     //TODO 等待升级窗口出现并销毁
@@ -196,15 +198,22 @@ namespace DiscordProxyStart.Servers
                 File.WriteAllText(iniPath, firstIni);
 
                 //创建文件
-                throw new Exception("没有找到配置文件Config.ini，已自动生成，请在Proxy=后填写代理地址");
+                throw new Exception(LocalizationManager.Instance.GetString("ConfigNotFound"));
             }
 
-            var proxy = ini.GetValue("Config", "Proxy");
+            var proxy = ini.GetValue("Config", "Proxy").Replace("\"", "").Trim();
 
             if (string.IsNullOrEmpty(proxy))
             {
-                throw new Exception("Config.ini中未设置代理地址");
+                throw new Exception(LocalizationManager.Instance.GetString("ProxyNotSet"));
             }
+
+            // 兼容 README 中 socks:// 写法：Discord 1.0.9273+ 的 updater.node 与 version.dll 仅识别 socks5://
+            if (proxy.StartsWith("socks://", StringComparison.OrdinalIgnoreCase))
+            {
+                proxy = "socks5://" + proxy.Substring("socks://".Length);
+            }
+
             ProxyParser proxyParser = ProxyParser.Parse(proxy);
             
             //如果是需要认证的，则采用gost转发的策略
@@ -222,7 +231,44 @@ namespace DiscordProxyStart.Servers
             }
 
            
-            return proxy.Replace("\"", "").Trim();
+            return proxy;
+        }
+
+        /// <summary>
+        /// 为子进程注入代理环境变量以兼容 Discord 1.0.9273+ 的 Rust 更新器（updater.node）。
+        ///
+        /// 1.0.9273 起 updater_client::proxy 禁用了 reqwest 默认的 auto_sys_proxy，
+        /// 改为自行读取环境变量 HTTP_PROXY / ALL_PROXY / NO_PROXY 与注册表系统代理，
+        /// 且不再读取 HTTPS_PROXY，导致旧版仅 hook HTTP_PROXY/HTTPS_PROXY 的方案失效。
+        /// 注入 ALL_PROXY 可使更新器的 HTTPS 请求走指定代理（当 Windows 系统代理开启时，
+        /// 注册表 ProxyServer 对应的 Proxy::https 优先级高于 ALL_PROXY）。
+        /// </summary>
+        private static void ApplyProxyEnvironment(ProcessStartInfo startInfo, string proxy)
+        {
+            if (string.IsNullOrWhiteSpace(proxy))
+            {
+                return;
+            }
+
+            var value = proxy.Replace("\"", "").Trim();
+            if (value.Length == 0)
+            {
+                return;
+            }
+
+            // 自定义 Environment 要求 UseShellExecute 为 false
+            startInfo.UseShellExecute = false;
+
+            // updater_client::proxy 检测到 REQUEST_METHOD（CGI 环境）时会禁用所有代理
+            startInfo.Environment.Remove("REQUEST_METHOD");
+
+            foreach (var name in new[] { "ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY" })
+            {
+                startInfo.Environment.Remove(name);
+                startInfo.Environment[name] = value;
+            }
+
+            SimpleLogger.Instance.Info($"[ProxyEnv]已注入代理环境变量 {value}");
         }
 
         private static (List<string> allPaths, string lastVersionPath) GetAppPath(string setupPath)
@@ -294,19 +340,24 @@ namespace DiscordProxyStart.Servers
                         var targetDllPath = Path.Combine(path, "version.dll");
                         var dllFilePath = Path.Combine(AppContext.BaseDirectory, "x86", "version.dll");
 
+                       
+
+
                         if (exeMachineType == PEUtils.MachineType.IMAGE_FILE_MACHINE_AMD64)
                         {
                             dllFilePath = Path.Combine(AppContext.BaseDirectory, "x64", "version.dll");
                         }
 
+                        SimpleLogger.Instance.Info($"[CopyVersionDll]正在复制DLL文件 {dllFilePath} -> ...");
+
 
                         if (!File.Exists(dllFilePath))
                         {
-                            throw new FileNotFoundException($"没有找到本地的 {dllFilePath}");
+                            throw new FileNotFoundException(LocalizationManager.Instance.GetString("DllNotFound", dllFilePath));
                         }
                         if (!File.Exists(discordExePath))
                         {
-                            throw new FileNotFoundException($"目标路径没有 {discordExePath} ？？？");
+                            throw new FileNotFoundException(LocalizationManager.Instance.GetString("DiscordExeNotFound", discordExePath));
                         }
 
                         if (!File.Exists(targetDllPath))
